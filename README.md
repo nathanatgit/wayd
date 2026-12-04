@@ -2,17 +2,17 @@
   <img src="docs/brand/banner.svg" alt="WAYD: see what every app sends. Block it. Rewrite it. Understand it." width="100%">
 </p>
 
-在干嘛 · WAYD (What Are You Doing)
+# <img src="docs/brand/app-icon.svg" width="64" align="center" alt=""> WAYD (What Are You Doing) · 在干嘛
 
-> An on-device Android privacy monitor that records what every app on your phone sends and receives, explains it in plain language, and helps you stop what you don't want.
+> An on-device Android privacy monitor: records what every app on the phone sends and receives, explains it in plain language, and helps you block what you do not want.
 
 - **Package:** `com.nathanhanapps.wayd`
 - **Publisher:** nathanhanapps
-- **Platform:** Android 10+ (API 29+) — target latest stable SDK
+- **Platform:** Android 10+ (API 29+), targets the latest stable SDK
 - **UI:** Jetpack Compose + Material 3 Expressive
-- **Core principle:** On-device inspection and analysis. WAYD inspects traffic and analyzes findings on your Android device. It never automatically uploads captured traffic, inspection logs, reports, or AI analysis. You can explicitly export data to a destination you choose. Apps still communicate with their destinations; user-initiated model/database downloads also use the network. An opt-in routing adapter forwards permitted traffic from selected apps through configured proxies. 
-  
-**One opt-in exception:** if you turn on an external OpenAI-compatible AI server, analysis text (hosts, IPs, app names, times, and decrypted content if you select it) is sent to the server you chose. It is off by default, needs a per-server acknowledgement, and shows you the exact text for approval before every send.
+- **Core principle:** inspect and analyse on the device. WAYD never uploads captured traffic, inspection logs, reports or AI analysis automatically. You export data explicitly to a place you choose. Apps still talk to their targets; user-started model/database downloads use the network. An opt-in routing adapter sends allowed traffic of chosen apps through the configured proxy.
+
+**The one opt-in exception:** with an external OpenAI-compatible AI server enabled, analysis text (hosts, IPs, app names, times, and decrypted content if you choose) goes to the server you picked. Off by default, confirmed per server, and every send shows the exact text for approval.
 
 <p>
   <img src="docs/screenshots/home.png" width="19%" alt="Home">
@@ -22,26 +22,22 @@
   <img src="docs/screenshots/settings.png" width="19%" alt="Settings">
 </p>
 
-> **v0.6.0, work in progress.** Features first; UI and wording are still changing. English and 简体中文 (the screenshots are from the 简体中文 UI).
+> **v0.6.0, in development.** Features first; UI and wording still change. English and Simplified Chinese (screenshots show the Chinese UI).
 
-# Currently Capable of
+# Features
 
-- Per-app traffic recording (local VPN), with domains, companies and trackers
-- DNS rules: local answers, dnsmasq / hosts import, record-type blocks
+- Per-app traffic recording (local VPN) with domains, companies and trackers
+- DNS rules: local answers, dnsmasq / hosts import, block by record type
 - Block lists and per-app blocking
 - Clash rules (Mihomo-compatible, `clash` variant)
 - Traffic editing (MITM): request rewrite rules for chosen apps
 - LLM analysis: local Gemma 4 or an OpenAI-compatible API
-- APK scanner, export / import, Quick Settings tile
+- APK scanner, export/import, Quick Settings tile
 
-More: [handoff](docs/HANDOFF.md) · [to-do](docs/TODO.md)
-
-# Big Thanks and credit to
+# Credits
 
 https://github.com/iTXTech/Daedalus
 
 https://github.com/Loyalsoldier/surge-rules
 
 https://github.com/chen08209/FlClash
-
-

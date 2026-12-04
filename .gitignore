@@ -19,3 +19,12 @@ capture/native/target/
 capture/native/target-standard/
 capture/native/target-research/
 capture/native/target-mitm/
+
+# Agent and design docs stay local (not published)
+/AGENTS.md
+/CLAUDE.md
+/docs/*.md
+/docs/architecture/
+/docs/logs/
+/docs/todo/
+/docs/book.html
