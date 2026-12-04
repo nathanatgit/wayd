@@ -14,7 +14,7 @@ object MitmExclusions {
         "com.android.shell", "android", "com.android.systemui", "com.android.settings",
         "com.android.chrome.updater", "com.huawei.appmarket", "com.xiaomi.market", "com.heytap.market",
         "com.bbk.appstore", "com.tencent.android.qqdownloader", "com.coolapk.market", "com.nathanhanapps.wayd",
-        "com.nathanhanapps.wayd.research", "moe.shizuku.privileged.api",
+        "com.nathanhanapps.wayd.pro", "com.nathanhanapps.wayd.research", "moe.shizuku.privileged.api",
     )
     private val packageContains = listOf(
         "bank", "icbc", "ccb.", "abchina", "cmbchina", "bocom", "pingan", "citic", "boc.", "gov.cn", ".gov.",
