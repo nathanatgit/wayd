@@ -155,6 +155,18 @@ class BlockingRules @Inject constructor(
         }.toMap()
     }
 
+    /**
+     * Switches a Clash select group on the running engine. True when the VPN is off, routing is not loaded, or the engine accepted it.
+     * False when the running route rejected the group or member.
+     */
+    fun selectNode(group: String, member: String): Boolean = synchronized(bridge) {
+        if (handle == 0L) return true
+        when (net?.nativeSelectNode(handle, group, member)) {
+            0, 1 -> true
+            else -> false
+        }
+    }
+
     /** Call after enabling, disabling, importing or deleting a block list. */
     suspend fun reloadLists() = withContext(Dispatchers.IO) { mutex.withLock { synchronized(bridge) { pushLists() } } }
 

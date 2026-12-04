@@ -40,7 +40,7 @@ class ShizukuClient(private val context: Context) {
             .processNameSuffix("privileged")
             .daemon(false)
             .debuggable(false)
-            .version(2)
+            .version(3)
     }
 
     private val connection = object : ServiceConnection {
@@ -94,6 +94,10 @@ class ShizukuClient(private val context: Context) {
 
     /** Never prompts for access; only reuses the user's existing Shizuku grant. */
     suspend fun installedPackages(): Set<String> = PackageInventory.parse(call { it.listPackages() }.orEmpty())
+
+    /** True only when the privileged service reports "ok". A missing grant returns false and does not ask. */
+    suspend fun setAppEnabled(pkg: String, enabled: Boolean): Boolean =
+        call { it.setAppEnabled(pkg, enabled) } == "ok"
 
     private suspend fun call(block: (IPrivilegedService) -> String): String? {
         refresh()

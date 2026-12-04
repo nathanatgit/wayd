@@ -168,6 +168,20 @@ pub fn native_validate_routing<'l>(mut env: EnvUnowned<'l>, _this: JObject<'l>, 
 }
 
 #[jni::jni_mangle("com.nathanhanapps.wayd.capture.NativeNet")]
+pub fn native_select_node<'l>(mut env: EnvUnowned<'l>, _this: JObject<'l>, handle: jlong, group: jni::objects::JString<'l>, member: jni::objects::JString<'l>) -> jint {
+    if handle == 0 { return 1; }
+    // SAFETY: BlockingRules serializes this with engine destruction.
+    let engine = unsafe { &*(handle as *const Engine) };
+    let Some(route) = engine.shared.routing.as_ref() else { return 1; };
+    let mut code = 2i32;
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        code = route.select(&group.try_to_string(env)?, &member.try_to_string(env)?);
+        Ok(())
+    }).resolve::<jni::errors::LogErrorAndDefault>();
+    code
+}
+
+#[jni::jni_mangle("com.nathanhanapps.wayd.capture.NativeNet")]
 pub fn native_set_policy<'l>(mut env: EnvUnowned<'l>, _this: JObject<'l>, handle: jlong, policy: jni::objects::JString<'l>) -> jni::sys::jboolean {
     if handle == 0 { return false; }
     // SAFETY: BlockingRules serializes all bridge calls with engine destruction.

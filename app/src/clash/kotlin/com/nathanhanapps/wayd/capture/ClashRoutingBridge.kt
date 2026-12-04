@@ -30,7 +30,7 @@ class ClashRoutingBridge @Inject constructor(
     private val blocking: BlockingRules,
     @ApplicationContext private val context: Context,
 ) : RoutingBridge {
-    /** The snapshot the running VPN started with; routing settings only change while the VPN is stopped. */
+    /** The profile the running VPN is using. Select-group changes update it in place; other routing settings still wait until the VPN stops. */
     @Volatile private var active = RoutingSnapshot()
 
     override suspend fun prepare(): RoutingSnapshot = settings.prepare().also { active = it }
@@ -45,6 +45,13 @@ class ClashRoutingBridge @Inject constructor(
     } catch (e: RoutingDownloadException) { e.code
     } catch (_: IllegalStateException) { "stop_first"
     } catch (_: Exception) { "failed" }
+
+    override fun applySelection(group: String, member: String, profile: ByteArray): Boolean {
+        if (!blocking.selectNode(group, member)) return false
+        val current = active
+        if (current.profile.isNotEmpty()) active = current.copy(profile = profile)
+        return true
+    }
 
     override suspend fun connect(host: String, port: Int): RoutedStream? {
         val snapshot = active

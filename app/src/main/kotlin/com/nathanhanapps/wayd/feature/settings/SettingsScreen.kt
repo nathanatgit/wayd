@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.FilledTonalButton
@@ -30,6 +31,7 @@ import com.nathanhanapps.wayd.feature.common.InsetGroup
 import com.nathanhanapps.wayd.feature.common.NavRow
 import com.nathanhanapps.wayd.feature.common.PageHeader
 import com.nathanhanapps.wayd.feature.common.SubPage
+import com.nathanhanapps.wayd.feature.common.SwitchRow
 import com.nathanhanapps.wayd.privilege.ShizukuState
 import com.nathanhanapps.wayd.research.ResearchFeatures
 
@@ -45,6 +47,7 @@ fun SettingsScreen(onOpenScanner: () -> Unit, onOpenAi: () -> Unit, onOpenAccess
     val ai by vm.ai.collectAsStateWithLifecycle()
     val resettingWarnings by vm.resettingWarnings.collectAsStateWithLifecycle()
     val warningsReset by vm.warningsReset.collectAsStateWithLifecycle()
+    val hideRecents by vm.hideRecents.collectAsStateWithLifecycle()
     val aiValue = vm.aiSummary(ai, stringResource(R.string.settings_ai_none), stringResource(R.string.settings_ai_device), stringResource(R.string.settings_ai_external))
     val access = when {
         root == RootState.AVAILABLE -> stringResource(R.string.settings_privilege_root)
@@ -67,6 +70,15 @@ fun SettingsScreen(onOpenScanner: () -> Unit, onOpenAi: () -> Unit, onOpenAccess
                 GroupDivider()
                 NavRow(Icons.Filled.Warning, stringResource(R.string.settings_research), onClick = onOpenResearch)
             }
+        }
+        InsetGroup {
+            SwitchRow(
+                Icons.Filled.Settings,
+                stringResource(R.string.settings_hide_recents),
+                hideRecents,
+                help = stringResource(R.string.settings_hide_recents_help),
+                onChange = vm::setHideFromRecents,
+            )
         }
         InsetGroup {
             InfoRow(

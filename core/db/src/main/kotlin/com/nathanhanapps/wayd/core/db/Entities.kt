@@ -18,7 +18,7 @@ import com.nathanhanapps.wayd.core.model.TierSource
 import com.nathanhanapps.wayd.core.model.TrackerCategory
 import com.nathanhanapps.wayd.core.model.UserState
 
-// Mirrors docs/02-DATA-MODEL.md. Change both together.
+// Mirrors docs/architecture/data-model.md. Change both together.
 
 @Entity
 data class Session(

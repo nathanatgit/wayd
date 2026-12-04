@@ -69,6 +69,7 @@
     <string name="cx_selected_n">已选 %1$d 个</string>
     <string name="cx_show_system">显示系统应用</string>
     <string name="cx_step_resources">下载资源</string>
+    <string name="cx_node_live">新连接使用你选的节点。已经建立的连接在重新连接之前仍走之前的节点。</string>
     <string name="cx_stop_to_edit">停止 VPN 后可修改</string>
     <string name="cx_title">Clash</string>
     <string name="cx_tools">工具</string>
@@ -92,4 +93,9 @@
     <string name="cx_err_no_apps">请先在“访问控制”中至少选择一个应用</string>
     <string name="cx_err_no_consent">请先打开“访问控制”并点击保存，以授予路由授权</string>
     <string name="cx_err_app_changed">所选应用已被重装或更改，请在“访问控制”中重新选择</string>
+    <string name="cx_test_latency">测试延迟</string>
+    <string name="cx_pinned">已固定</string>
+    <string name="cx_timeout">超时</string>
+    <string name="cx_pin_hint">在自动选择组里点按节点可固定它，再点一次取消固定。</string>
+    <string name="cx_err_latency">延迟测试失败</string>
 </resources>

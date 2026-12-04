@@ -69,6 +69,7 @@
     <string name="cx_selected_n">%1$d selected</string>
     <string name="cx_show_system">Show system apps</string>
     <string name="cx_step_resources">Download resources</string>
+    <string name="cx_node_live">New connections use the node you pick. Connections already open stay on the previous node until they reconnect.</string>
     <string name="cx_stop_to_edit">Stop the VPN to edit</string>
     <string name="cx_title">Clash</string>
     <string name="cx_tools">Tools</string>
@@ -92,4 +93,9 @@
     <string name="cx_err_no_apps">Choose at least one app under Access control first</string>
     <string name="cx_err_no_consent">Open Access control and tap Save to grant routing consent first</string>
     <string name="cx_err_app_changed">A chosen app was reinstalled or changed; choose it again under Access</string>
+    <string name="cx_test_latency">Test latency</string>
+    <string name="cx_pinned">Pinned</string>
+    <string name="cx_timeout">Timeout</string>
+    <string name="cx_pin_hint">Tap a node in an automatic group to pin it; tap it again to unpin.</string>
+    <string name="cx_err_latency">Latency test failed</string>
 </resources>

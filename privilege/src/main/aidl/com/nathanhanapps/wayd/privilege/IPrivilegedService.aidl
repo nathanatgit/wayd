@@ -22,4 +22,10 @@ interface IPrivilegedService {
 
     /** Read-only current-user package inventory, with a fixed command and bounded reply. */
     String listPackages() = 4;
+
+    /**
+     * `pm disable-user` or `pm enable` for the current user. Returns "ok", "failed", "invalid" or "refused".
+     * Never a free-form command. WAYD's own package is refused.
+     */
+    String setAppEnabled(String pkg, boolean enabled) = 5;
 }

@@ -48,6 +48,14 @@ class PrivilegedService : IPrivilegedService.Stub() {
     override fun appOpsGet(pkg: String?): String =
         if (PackageNames.isValid(pkg)) run(listOf("cmd", "appops", "get", pkg!!)) { true } else ""
 
+    override fun setAppEnabled(pkg: String?, enabled: Boolean): String {
+        if (!PackageNames.isValid(pkg)) return "invalid"
+        val name = pkg!!
+        if (name.startsWith("com.nathanhanapps.wayd")) return "refused"
+        val argv = if (enabled) Command.EnableUser(name).argv else Command.DisableUser(name).argv
+        return if (exitCode(argv) == 0) "ok" else "failed"
+    }
+
     private fun run(argv: List<String>, keep: (String) -> Boolean): String {
         val p = ProcessBuilder(argv).redirectErrorStream(true).start()
         val sb = StringBuilder()
@@ -63,6 +71,20 @@ class PrivilegedService : IPrivilegedService.Stub() {
         }
         if (!p.waitFor(5, TimeUnit.SECONDS)) p.destroyForcibly()
         return sb.toString()
+    }
+
+    /** Exit code of a fixed argv. Output is discarded; it can contain the package name and must not be returned or logged. */
+    private fun exitCode(argv: List<String>): Int {
+        val p = ProcessBuilder(argv).redirectErrorStream(true).start()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        p.inputStream.bufferedReader().use { r ->
+            while (System.nanoTime() < deadline && r.readLine() != null) Unit
+        }
+        if (!p.waitFor(5, TimeUnit.SECONDS)) {
+            p.destroyForcibly()
+            return -1
+        }
+        return p.exitValue()
     }
 
     private companion object {

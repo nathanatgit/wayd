@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -97,6 +98,170 @@ rules: ['DOMAIN-SUFFIX,example.net,selected','MATCH,REJECT']
 		t.Fatal(route, e)
 	}
 }
+func TestSelectGroupAppliesToTheNextConnection(t *testing.T) {
+	source := []byte(`proxies:
+ - {name: a, type: http, server: 127.0.0.1, port: 1}
+ - {name: b, type: http, server: 127.0.0.1, port: 2}
+proxy-groups:
+ - {name: g, type: select, proxies: [a, b]}
+ - {name: auto, type: url-test, proxies: [a, b]}
+rules: ['MATCH,g']
+`)
+	bundle, e := encodeBundle(ExtensionBundle{Source: source, Mode: "rule"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	engine, e := New(bundle)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer engine.Close()
+	meta := Metadata{Destination: netip.MustParseAddrPort("192.0.2.1:443"), Host: "api.example.net"}
+	route, e := engine.Select(meta)
+	if e != nil || route.Name != "a" || route.Kind != "Proxied" {
+		t.Fatal(route, e)
+	}
+	if e = engine.SetSelection("g", "b"); e != nil {
+		t.Fatal(e)
+	}
+	route, e = engine.Select(meta)
+	if e != nil || route.Name != "b" {
+		t.Fatal(route, e)
+	}
+	if engine.SetSelection("g", "missing") == nil || engine.SetSelection("g", "") == nil || engine.SetSelection("auto", "missing") == nil || engine.SetSelection("nope", "a") == nil {
+		t.Fatal("accepted a selection the running engine cannot apply")
+	}
+}
+
+func TestUrlTestFollowsProbesAndPins(t *testing.T) {
+	source := []byte(`proxies:
+ - {name: a, type: http, server: 127.0.0.1, port: 1}
+ - {name: b, type: http, server: 127.0.0.1, port: 2}
+ - {name: c, type: http, server: 127.0.0.1, port: 3}
+proxy-groups:
+ - {name: auto, type: url-test, proxies: [a, b, c], tolerance: 0}
+ - {name: fb, type: fallback, proxies: [a, b, c]}
+ - {name: g, type: select, proxies: [auto, fb, DIRECT]}
+rules: ['MATCH,auto']
+`)
+	bundle, _ := encodeBundle(ExtensionBundle{Source: source, Delays: map[string]int{"a": 300, "b": 120, "c": -1}})
+	engine, e := New(bundle)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer engine.Close()
+	meta := Metadata{Destination: netip.MustParseAddrPort("192.0.2.1:443")}
+	name := func() string {
+		r, e := engine.Select(meta)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r.Name
+	}
+	if name() != "b" {
+		t.Fatal("url-test did not pick the fastest stored result")
+	}
+	// New probe results reach the running group at once.
+	engine.SetDelays(map[string]int{"a": 50, "b": -1})
+	if name() != "a" {
+		t.Fatal("url-test ignored live probe results")
+	}
+	if e = engine.SetSelection("auto", "c"); e != nil {
+		t.Fatal(e)
+	}
+	// A pinned member that failed its probe is skipped, as in Mihomo.
+	if name() != "a" {
+		t.Fatal("dead pinned member used")
+	}
+	engine.SetDelays(map[string]int{"c": 400})
+	if name() != "c" || engine.Groups()["auto"].Fixed != "c" || engine.Groups()["auto"].Now != "c" {
+		t.Fatal("pin not honored", engine.Groups()["auto"])
+	}
+	if e = engine.SetSelection("auto", ""); e != nil || name() != "a" || engine.Groups()["auto"].Fixed != "" {
+		t.Fatal("unpin failed")
+	}
+	if engine.Groups()["fb"].Now != "a" || engine.Groups()["g"].Now != "auto" {
+		t.Fatal("group view", engine.Groups())
+	}
+}
+
+func TestInspectReportsChoiceAndConfigureStoresProbes(t *testing.T) {
+	source := []byte(`proxies:
+ - {name: a, type: http, server: 127.0.0.1, port: 1, udp: true}
+ - {name: b, type: http, server: 127.0.0.1, port: 2}
+proxy-providers:
+  p: {type: inline, payload: [{name: x, type: http, server: 127.0.0.1, port: 4}]}
+proxy-groups:
+ - {name: auto, type: url-test, use: [p], include-all-proxies: true, url: 'https://example.net/204'}
+rules: ['MATCH,auto']
+`)
+	bundle, _ := encodeBundle(ExtensionBundle{Source: source})
+	inspect := func(b []byte) ExtensionOverview {
+		o, e := InspectExtension(b)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return o
+	}
+	o := inspect(bundle)
+	g := o.Groups[0]
+	if len(o.Proxies) != 3 || o.Proxies[0]["udp"] != true || fmt.Sprint(g["members"]) != "[x a b]" || g["now"] != "x" || g["url"] != "https://example.net/204" {
+		t.Fatal(o.Proxies, g)
+	}
+	var reply struct {
+		Bundle []byte `json:"bundle"`
+	}
+	request, _ := json.Marshal(map[string]any{"action": "configure", "delays": map[string]int{"x": -1, "a": 200, "b": 90}})
+	if json.Unmarshal(ExtensionCommand(bundle, request), &reply) != nil || len(reply.Bundle) == 0 {
+		t.Fatal("delays not stored")
+	}
+	if g = inspect(reply.Bundle).Groups[0]; g["now"] != "b" {
+		t.Fatal("estimate ignored probes", g)
+	}
+	request, _ = json.Marshal(map[string]any{"action": "configure", "selections": map[string]string{"auto": "a"}})
+	json.Unmarshal(ExtensionCommand(reply.Bundle, request), &reply)
+	if g = inspect(reply.Bundle).Groups[0]; g["now"] != "a" || g["fixed"] != "a" || g["selected"] != "" {
+		t.Fatal("pin not stored", g)
+	}
+	pinned := bytes.Clone(reply.Bundle)
+	request, _ = json.Marshal(map[string]any{"action": "configure", "selections": map[string]string{"auto": ""}})
+	json.Unmarshal(ExtensionCommand(pinned, request), &reply)
+	if g = inspect(reply.Bundle).Groups[0]; g["fixed"] != "" || g["now"] != "b" {
+		t.Fatal("unpin not stored", g)
+	}
+	engine, e := New(pinned)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer engine.Close()
+	if engine.Groups()["auto"].Fixed != "a" {
+		t.Fatal("stored pin not applied at start")
+	}
+	if !bytes.Contains(ExtensionCommand(bundle, []byte(`{"action":"latency","url":"http://example.net","names":["a"]}`)), []byte("latency_failed")) {
+		t.Fatal("plain-http probe URL accepted")
+	}
+}
+
+func TestLatencyProbesOnlyNamedNodes(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	defer server.Close()
+	source := []byte(`proxies:
+ - {name: dead, type: http, server: 127.0.0.1, port: 1}
+ - {name: other, type: http, server: 127.0.0.1, port: 1}
+proxy-groups:
+ - {name: g, type: select, proxies: [dead, other]}
+rules: ['MATCH,g']
+`)
+	bundle, _ := encodeBundle(ExtensionBundle{Source: source})
+	request, _ := json.Marshal(map[string]any{"action": "latency", "url": server.URL, "names": []string{"dead", "g", "missing"}})
+	var reply struct {
+		Delays map[string]int `json:"delays"`
+	}
+	if json.Unmarshal(ExtensionCommand(bundle, request), &reply) != nil || len(reply.Delays) != 1 || reply.Delays["dead"] != -1 {
+		t.Fatal(reply.Delays)
+	}
+}
+
 func TestExtensionResourcesRequiredAndInlineRules(t *testing.T) {
 	useGeoHome(t)
 	source := []byte("rule-providers:\n  test: {type: http, behavior: domain, url: 'https://example.net/rules.yaml'}\nrules: ['RULE-SET,test,REJECT','MATCH,DIRECT']")

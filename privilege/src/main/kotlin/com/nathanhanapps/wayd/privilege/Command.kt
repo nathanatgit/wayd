@@ -6,6 +6,16 @@ sealed interface Command {
     data object ListPackages : Command {
         override val argv = listOf("pm", "list", "packages", "--user", "current")
     }
+
+    /** Android's user-disable, which Thanox calls 冻结 by default. [pkg] is already validated by the caller. */
+    data class DisableUser(val pkg: String) : Command {
+        override val argv = listOf("pm", "disable-user", "--user", "current", pkg)
+    }
+
+    /** Reverses [DisableUser]. */
+    data class EnableUser(val pkg: String) : Command {
+        override val argv = listOf("pm", "enable", "--user", "current", pkg)
+    }
 }
 
 object PackageInventory {

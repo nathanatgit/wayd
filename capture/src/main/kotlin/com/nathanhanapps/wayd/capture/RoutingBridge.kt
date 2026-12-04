@@ -57,4 +57,10 @@ interface RoutingBridge {
 
     /** Switches routing on or off. Returns null on success, or a stable failure code (never profile text). */
     suspend fun setEnabled(on: Boolean): String? = "unsupported"
+
+    /**
+     * Points the running select group at [member] and remembers [profile] for later in-process dials (external AI).
+     * True when there is no running route or the engine accepted the member. `core` has nothing to update.
+     */
+    fun applySelection(group: String, member: String, profile: ByteArray): Boolean = true
 }

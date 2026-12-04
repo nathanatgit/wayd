@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.nathanhanapps.wayd.capture.CaptureController
 import com.nathanhanapps.wayd.core.ui.WaydTheme
+import com.nathanhanapps.wayd.feature.settings.RecentTasks
 import com.nathanhanapps.wayd.navigation.WaydNavHost
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -25,6 +26,11 @@ class MainActivity : ComponentActivity() {
                 WaydNavHost()
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        RecentTasks.apply(this)
     }
 
     override fun onNewIntent(intent: Intent) {

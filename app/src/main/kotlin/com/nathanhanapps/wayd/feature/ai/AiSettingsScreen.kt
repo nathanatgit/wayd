@@ -9,8 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -86,6 +85,17 @@ fun externalErrorLabel(code: String): String = stringResource(
         "ext_too_large" -> R.string.xai_err_too_large
         "ext_not_configured" -> R.string.xai_err_not_configured
         else -> if (code.startsWith("ext_http_")) return stringResource(R.string.xai_err_http, code.removePrefix("ext_http_")) else R.string.xai_err_network
+    },
+)
+
+@Composable
+internal fun modelIssueText(issue: com.nathanhanapps.wayd.ai.ModelIssue): String = stringResource(
+    when (issue) {
+        com.nathanhanapps.wayd.ai.ModelIssue.REALTIME -> R.string.xai_model_realtime
+        com.nathanhanapps.wayd.ai.ModelIssue.SPEECH -> R.string.xai_model_speech
+        com.nathanhanapps.wayd.ai.ModelIssue.IMAGE -> R.string.xai_model_image
+        com.nathanhanapps.wayd.ai.ModelIssue.EMBEDDING -> R.string.xai_model_embedding
+        com.nathanhanapps.wayd.ai.ModelIssue.OTHER_API -> R.string.xai_model_other_api
     },
 )
 
@@ -360,10 +370,22 @@ fun ExternalAiScreen(onBack: () -> Unit, vm: ExternalAiViewModel = hiltViewModel
                 supportingText = { if (url.isNotBlank() && !validUrl) Text(stringResource(R.string.xai_url_invalid)) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
-            OutlinedTextField(model, { model = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.xai_model)) })
+            val modelIssue = com.nathanhanapps.wayd.ai.ExternalModelCompat.issue(model)
+            OutlinedTextField(
+                model, { model = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.xai_model)) },
+                supportingText = modelIssue?.let { i -> { Text(modelIssueText(i), color = MaterialTheme.colorScheme.error) } },
+            )
             (test as? ExternalTest.Ok)?.models?.takeIf { it.isNotEmpty() }?.let { names ->
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(names.take(40), key = { it }) { name -> FilterChip(selected = model == name, onClick = { model = name }, label = { Text(name) }) }
+                // Chat-capable names first; ones that probably cannot chat keep a warning mark and go last.
+                val ordered = remember(names) { names.sortedBy { com.nathanhanapps.wayd.ai.ExternalModelCompat.issue(it) != null } }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ordered.forEach { name ->
+                        val issue = com.nathanhanapps.wayd.ai.ExternalModelCompat.issue(name)
+                        FilterChip(
+                            selected = model == name, onClick = { model = name }, label = { Text(name.removePrefix("models/")) },
+                            leadingIcon = if (issue != null) ({ Icon(Icons.Filled.Warning, contentDescription = modelIssueText(issue), Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error) }) else null,
+                        )
+                    }
                 }
             }
             OutlinedTextField(

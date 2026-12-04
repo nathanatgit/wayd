@@ -50,6 +50,7 @@ import com.nathanhanapps.wayd.ai.ModelSpec
 import com.nathanhanapps.wayd.ai.ModelState
 import com.nathanhanapps.wayd.ai.Purpose
 import com.nathanhanapps.wayd.ai.SuggestedAction
+import com.nathanhanapps.wayd.feature.analysis.FreezeAction
 import com.nathanhanapps.wayd.ai.Verdict
 import com.nathanhanapps.wayd.core.model.DataType
 import com.nathanhanapps.wayd.feature.analysis.Badge
@@ -235,6 +236,7 @@ private fun AiResultCard(o: AiOutcome.Success) {
                 Column {
                     Text(actionLabel(a.action) + " · " + a.target, style = MaterialTheme.typography.titleSmall)
                     Text(a.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (a.action == SuggestedAction.BLOCK_APP || a.action == SuggestedAction.DISABLE_APP) FreezeAction(a.target)
                 }
             }
             Text(stringResource(R.string.ai_actions_note), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)

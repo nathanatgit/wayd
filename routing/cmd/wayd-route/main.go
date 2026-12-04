@@ -96,6 +96,26 @@ func WaydRouteCapabilities(id C.uint64_t) C.int {
 	return C.int(flags)
 }
 
+//export WaydRouteSelect
+func WaydRouteSelect(id C.uint64_t, group unsafe.Pointer, groupSize C.int, member unsafe.Pointer, memberSize C.int) C.int {
+	// An empty member unpins a url-test or fallback group.
+	if group == nil || groupSize <= 0 || groupSize > 128 || memberSize < 0 || memberSize > 128 || (memberSize > 0 && member == nil) {
+		return 2
+	}
+	g := string(C.GoBytes(group, groupSize))
+	m := ""
+	if memberSize > 0 {
+		m = string(C.GoBytes(member, memberSize))
+	}
+	registry.Lock()
+	defer registry.Unlock()
+	c := registry.configs[uint64(id)]
+	if c == nil || c.engine.SetSelection(g, m) != nil {
+		return 2
+	}
+	return 0
+}
+
 //export WaydRouteDestroy
 func WaydRouteDestroy(id C.uint64_t) {
 	registry.Lock()
@@ -137,6 +157,8 @@ func WaydRouteCommand(profile unsafe.Pointer, size C.int, request unsafe.Pointer
 	}
 	if json.Unmarshal(requestBytes, &q) == nil && q.Action == "connect" {
 		result = connect(profileBytes, requestBytes)
+	} else if q.Action == "live-delays" || q.Action == "live-groups" {
+		result = live(q.Action, requestBytes)
 	} else {
 		result = routing.ExtensionCommand(profileBytes, requestBytes)
 	}
@@ -320,6 +342,45 @@ func WaydRouteDial(flowID C.uint64_t, data unsafe.Pointer, size C.int, fd *C.int
 		*outcome = 2
 	}
 	return C.uint64_t(id)
+}
+
+// live reaches the engine the running VPN created (same process). "live-delays" hands it new probe results;
+// "live-groups" reports each group's current and pinned member, or {"running":false} when no route is running.
+func live(action string, request []byte) []byte {
+	var q struct {
+		Delays map[string]int `json:"delays"`
+	}
+	if json.Unmarshal(request, &q) != nil {
+		return []byte(`{"error":"invalid_request"}`)
+	}
+	registry.Lock()
+	var newest uint64
+	for id := range registry.configs {
+		if id > newest {
+			newest = id
+		}
+	}
+	engines := make([]*routing.Engine, 0, len(registry.configs))
+	for _, c := range registry.configs {
+		engines = append(engines, c.engine)
+	}
+	var current *routing.Engine
+	if c := registry.configs[newest]; c != nil {
+		current = c.engine
+	}
+	registry.Unlock()
+	if action == "live-delays" {
+		for _, e := range engines {
+			e.SetDelays(q.Delays)
+		}
+		v, _ := json.Marshal(map[string]any{"ok": true, "running": len(engines) > 0})
+		return v
+	}
+	if current == nil {
+		return []byte(`{"running":false}`)
+	}
+	v, _ := json.Marshal(map[string]any{"running": true, "groups": current.Groups()})
+	return v
 }
 
 var connects atomic.Int32

@@ -73,6 +73,30 @@ func (e *Engine) Select(m Metadata) (Route, error) {
 	}
 	return e.profile.Select(m)
 }
+
+// SetSelection switches a select group, or pins a url-test or fallback group (empty member: unpins), on the running
+// engine. It does not move connections that are already open.
+func (e *Engine) SetSelection(group, member string) error {
+	if e.extension == nil || !label(group) || (member != "" && !label(member)) {
+		return ErrProfile
+	}
+	return e.extension.setSelection(group, member)
+}
+
+// SetDelays hands probe results to the running engine's automatic groups.
+func (e *Engine) SetDelays(delays map[string]int) {
+	if e.extension != nil {
+		e.extension.setDelays(delays)
+	}
+}
+
+// Groups reports the running engine's current and pinned member of each group.
+func (e *Engine) Groups() map[string]groupView {
+	if e.extension == nil {
+		return map[string]groupView{}
+	}
+	return e.extension.groups()
+}
 func (e *Engine) Close() {
 	if e.extension != nil {
 		e.extension.close()

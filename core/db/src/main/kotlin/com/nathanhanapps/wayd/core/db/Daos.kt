@@ -17,6 +17,9 @@ interface ConsentDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(record: ConsentRecord)
+
+    @Query("SELECT * FROM ConsentRecord WHERE feature = :feature")
+    suspend fun find(feature: String): ConsentRecord?
 }
 
 @Dao

@@ -16,17 +16,18 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
+	"github.com/metacubex/mihomo/component/resource"
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 	R "github.com/metacubex/mihomo/rules"
 	RC "github.com/metacubex/mihomo/rules/common"
 	RP "github.com/metacubex/mihomo/rules/provider"
-	"github.com/metacubex/mihomo/component/resource"
 	"github.com/metacubex/mihomo/tunnel"
 	"go.yaml.in/yaml/v3"
 )
@@ -54,8 +55,10 @@ type ExtensionOverview struct {
 	Resources []ResourceRequest `json:"resources"`
 	Overrides []string          `json:"overrides"`
 	Mode      string            `json:"mode"`
+	Delays    map[string]int    `json:"delays"`
 }
 type extensionEngine struct {
+	mu        sync.RWMutex
 	proxies   map[string]C.Proxy
 	rules     []C.Rule
 	subRules  map[string][]C.Rule
@@ -224,6 +227,7 @@ func resourceRequests(raw map[string]any) ([]ResourceRequest, error) {
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out, nil
 }
+
 // ruleTexts returns every rule line of the profile: "rules" and all "sub-rules".
 func ruleTexts(raw map[string]any) []string {
 	lines, _ := stringsOf(raw["rules"])
@@ -257,6 +261,96 @@ func geoNeeds(lines []string) map[string]bool {
 	return need
 }
 
+// leafProxies returns every node of the profile: its own "proxies" and those of its proxy providers (inline payloads and
+// the files WAYD downloaded), with each provider's member names.
+func leafProxies(b ExtensionBundle, raw map[string]any) ([]map[string]any, map[string][]string, error) {
+	ps, err := objects(raw["proxies"])
+	if err != nil {
+		return nil, nil, err
+	}
+	providerMembers := map[string][]string{}
+	if pds, ok := raw["proxy-providers"].(map[string]any); ok {
+		names := make([]string, 0, len(pds))
+		for name := range pds {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			m, ok := pds[name].(map[string]any)
+			if !ok {
+				return nil, nil, ErrProfile
+			}
+			var provided []map[string]any
+			if m["type"] == "inline" {
+				provided, err = objects(m["payload"])
+			} else {
+				source, e := decodeYaml(b.Resources["proxy-providers:"+name], 8*1024*1024)
+				if e != nil {
+					return nil, nil, e
+				}
+				provided, err = objects(source["proxies"])
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			providerMembers[name] = []string{}
+			for _, p := range provided {
+				providerMembers[name] = append(providerMembers[name], stringValue(p["name"]))
+				ps = append(ps, p)
+			}
+		}
+	}
+	if len(ps) > 10000 {
+		return nil, nil, ErrProfile
+	}
+	return ps, providerMembers, nil
+}
+
+// expandMembers lists a group's candidates before filtering: "proxies", then "use" providers, then include-all*.
+func expandMembers(g map[string]any, providerMembers map[string][]string, all []string) ([]string, error) {
+	members, e := stringsOf(g["proxies"])
+	if e != nil {
+		return nil, e
+	}
+	use, e := stringsOf(g["use"])
+	if e != nil {
+		return nil, e
+	}
+	for _, pd := range use {
+		v, ok := providerMembers[pd]
+		if !ok {
+			return nil, ErrProfile
+		}
+		members = append(members, v...)
+	}
+	if g["include-all"] == true || g["include-all-proxies"] == true {
+		members = append(members, all...)
+	}
+	if g["include-all"] == true || g["include-all-providers"] == true {
+		names := make([]string, 0, len(providerMembers))
+		for name := range providerMembers {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			members = append(members, providerMembers[name]...)
+		}
+	}
+	return members, nil
+}
+
+// ownNames is Mihomo's AllProxies: the names in the profile's own "proxies", sorted. include-all-proxies adds these;
+// provider nodes come in through include-all-providers or "use".
+func ownNames(raw map[string]any) []string {
+	own, _ := objects(raw["proxies"])
+	out := make([]string, 0, len(own))
+	for _, p := range own {
+		out = append(out, stringValue(p["name"]))
+	}
+	sort.Strings(out)
+	return out
+}
+
 func InspectExtension(data []byte) (ExtensionOverview, error) {
 	b, e := decodeBundle(data)
 	if e != nil {
@@ -271,7 +365,7 @@ func InspectExtension(data []byte) (ExtensionOverview, error) {
 	if e != nil {
 		return o, e
 	}
-	ps, e := objects(raw["proxies"])
+	ps, providerMembers, e := leafProxies(b, raw)
 	if e != nil {
 		return o, e
 	}
@@ -280,18 +374,41 @@ func InspectExtension(data []byte) (ExtensionOverview, error) {
 		return o, e
 	}
 	for _, p := range ps {
-		o.Proxies = append(o.Proxies, map[string]any{"name": p["name"], "type": p["type"]})
+		o.Proxies = append(o.Proxies, map[string]any{"name": p["name"], "type": p["type"], "udp": p["udp"] == true})
 	}
+	all := ownNames(raw)
+	view := staticGroups{delays: b.Delays, groups: map[string]staticGroup{}}
 	for _, g := range gs {
-		members, e := stringsOf(g["proxies"])
+		name := stringValue(g["name"])
+		members, e := expandMembers(g, providerMembers, all)
 		if e != nil {
 			return o, e
 		}
-		selected := b.Selections[stringValue(g["name"])]
-		if selected == "" && len(members) > 0 {
+		if members, e = filterMembers(g, members, nil); e != nil {
+			return o, e
+		}
+		kind := stringValue(g["type"])
+		selected, fixed := b.Selections[name], ""
+		if kind == "url-test" || kind == "fallback" {
+			selected, fixed = "", selected
+		}
+		if selected == "" && kind == "select" && len(members) > 0 {
 			selected = members[0]
 		}
-		o.Groups = append(o.Groups, map[string]any{"name": g["name"], "type": g["type"], "members": members, "selected": selected})
+		item := map[string]any{"name": g["name"], "type": kind, "members": members, "selected": selected, "fixed": fixed}
+		if u, ok := g["url"].(string); ok && strings.HasPrefix(u, "https://") {
+			item["url"] = u
+		}
+		o.Groups = append(o.Groups, item)
+		view.groups[name] = staticGroup{kind, members, selected, fixed}
+	}
+	// The member each group would use now, from the stored probe results (the running engine reports its own).
+	for _, g := range o.Groups {
+		g["now"] = view.now(stringValue(g["name"]), 0)
+	}
+	o.Delays = b.Delays
+	if o.Delays == nil {
+		o.Delays = map[string]int{}
 	}
 	o.Rules, e = stringsOf(raw["rules"])
 	if e != nil {
@@ -381,37 +498,12 @@ func newExtension(data []byte, activate bool) (engine *Engine, err error) {
 		x.proxies[s.name] = adapter.NewProxy(s.a)
 	}
 	stage = "proxies"
-	ps, err := objects(raw["proxies"])
+	ps, providerMembers, err := leafProxies(b, raw)
 	if err != nil {
 		return nil, err
 	}
-	providerMembers := map[string][]string{}
-	if pds, ok := raw["proxy-providers"].(map[string]any); ok {
-		for name, v := range pds {
-			m := v.(map[string]any)
-			var provided []map[string]any
-			if m["type"] == "inline" {
-				provided, err = objects(m["payload"])
-			} else {
-				source, e := decodeYaml(b.Resources["proxy-providers:"+name], 8*1024*1024)
-				if e != nil {
-					return nil, e
-				}
-				provided, err = objects(source["proxies"])
-			}
-			if err != nil {
-				return nil, err
-			}
-			for _, p := range provided {
-				providerMembers[name] = append(providerMembers[name], stringValue(p["name"]))
-				ps = append(ps, p)
-			}
-		}
-	}
-	if len(ps) > 10000 {
-		return nil, ErrProfile
-	}
-	all := []string{}
+	all := ownNames(raw)
+	nodes := []string{}
 	for _, m := range ps {
 		if !safeProxy(m) {
 			return nil, errors.New("local_proxy_options_unsupported")
@@ -424,11 +516,8 @@ func newExtension(data []byte, activate bool) (engine *Engine, err error) {
 		if e != nil {
 			return nil, errors.New("invalid_proxy_options")
 		}
-		if delay, ok := b.Delays[name]; ok {
-			p = &measuredProxy{Proxy: p, delay: delay}
-		}
-		x.proxies[name] = p
-		all = append(all, name)
+		x.proxies[name] = newMeasured(p, b.Delays)
+		nodes = append(nodes, name)
 	}
 	stage = "groups"
 	gs, err := objects(raw["proxy-groups"])
@@ -446,28 +535,9 @@ func newExtension(data []byte, activate bool) (engine *Engine, err error) {
 			if !label(name) || x.proxies[name] != nil {
 				return nil, ErrProfile
 			}
-			members, e := stringsOf(g["proxies"])
+			members, e := expandMembers(g, providerMembers, all)
 			if e != nil {
 				return nil, e
-			}
-			use, e := stringsOf(g["use"])
-			if e != nil {
-				return nil, e
-			}
-			for _, pd := range use {
-				v, ok := providerMembers[pd]
-				if !ok {
-					return nil, ErrProfile
-				}
-				members = append(members, v...)
-			}
-			if g["include-all"] == true || g["include-all-proxies"] == true {
-				members = append(members, all...)
-			}
-			if g["include-all"] == true || g["include-all-providers"] == true {
-				for _, list := range providerMembers {
-					members = append(members, list...)
-				}
 			}
 			if len(members) == 0 {
 				return nil, ErrProfile
@@ -509,11 +579,8 @@ func newExtension(data []byte, activate bool) (engine *Engine, err error) {
 			if e != nil {
 				return nil, errors.New("invalid_proxy_group")
 			}
-			if selected := b.Selections[name]; selected != "" {
-				sel, ok := group.(interface{ Set(string) error })
-				if !ok || sel.Set(selected) != nil {
-					return nil, ErrProfile
-				}
+			if selected := b.Selections[name]; selected != "" && pin(group, selected) != nil {
+				return nil, ErrProfile
 			}
 			x.proxies[name] = adapter.NewProxy(group)
 			progress = true
@@ -524,8 +591,8 @@ func newExtension(data []byte, activate bool) (engine *Engine, err error) {
 		pending = next
 	}
 	if x.proxies["GLOBAL"] == nil {
-		members := make([]any, len(all))
-		for i, n := range all {
+		members := make([]any, len(nodes))
+		for i, n := range nodes {
 			members[i] = n
 		}
 		if len(members) == 0 {
@@ -705,6 +772,8 @@ func writeProviderFile(name string, data []byte) (string, error) {
 }
 
 func (x *extensionEngine) selectRoute(m Metadata) (Route, error) {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
 	if !m.Destination.IsValid() || m.Destination.Port() == 0 || (m.Host != "" && !domain(m.Host)) || (m.Owner != "" && !validOwner(m.Owner)) {
 		return Route{}, ErrMetadata
 	}
@@ -756,7 +825,105 @@ func (x *extensionEngine) resolve(meta *C.Metadata) (Route, error) {
 	}
 	return Route{}, ErrProfile
 }
+
+// setSelection changes one select group's current member, or pins (empty member: unpins) a url-test or fallback group.
+// Later connections use it; connections already open stay on the member they dialed.
+func (x *extensionEngine) setSelection(group, member string) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	p := x.proxies[group]
+	if p == nil {
+		return ErrProfile
+	}
+	return pin(p.Adapter(), member)
+}
+
+// pin is Clash's "select a node" for every group type that has one: select groups switch, url-test and fallback groups
+// fix the member (as Clash Verge does) while it stays alive, and an empty member returns them to automatic choice. It
+// never probes the network, unlike Mihomo's Fallback.Set.
+func pin(a C.ProxyAdapter, member string) error {
+	switch g := a.(type) {
+	case *outboundgroup.Selector:
+		if member == "" {
+			return ErrProfile
+		}
+		return g.Set(member)
+	case *outboundgroup.URLTest, *outboundgroup.Fallback:
+		if member != "" && !hasMember(a, member) {
+			return ErrProfile
+		}
+		a.(interface{ ForceSet(string) }).ForceSet(member)
+		return nil
+	}
+	return ErrProfile
+}
+
+func hasMember(a C.ProxyAdapter, member string) bool {
+	g, ok := a.(interface{ Proxies() []C.Proxy })
+	if !ok {
+		return false
+	}
+	for _, p := range g.Proxies() {
+		if p.Name() == member {
+			return true
+		}
+	}
+	return false
+}
+
+// groupView is a group's state as Mihomo reports it: the member in use and the pinned one.
+type groupView struct {
+	Now   string `json:"now"`
+	Fixed string `json:"fixed"`
+}
+
+func viewOf(a C.ProxyAdapter) (groupView, bool) {
+	var v groupView
+	if _, ok := a.(interface{ Now() string }); !ok {
+		return v, false
+	}
+	m, ok := a.(json.Marshaler)
+	if !ok {
+		return v, false
+	}
+	raw, e := m.MarshalJSON()
+	return v, e == nil && json.Unmarshal(raw, &v) == nil
+}
+
+// setDelays hands new probe results to the running engine; url-test groups re-choose at once.
+func (x *extensionEngine) setDelays(delays map[string]int) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for name, d := range delays {
+		if m, ok := x.proxies[name].(*measuredProxy); ok {
+			m.set(d)
+		}
+	}
+	for _, p := range x.proxies {
+		if u, ok := p.Adapter().(*outboundgroup.URLTest); ok {
+			if v, ok := viewOf(u); ok {
+				u.ForceSet(v.Fixed)
+			}
+		}
+	}
+}
+
+// groups reports every group's current and pinned member. Names only: never a server, credential or address.
+func (x *extensionEngine) groups() map[string]groupView {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	out := map[string]groupView{}
+	for name, p := range x.proxies {
+		if v, ok := viewOf(p.Adapter()); ok {
+			out[name] = v
+		}
+	}
+	return out
+}
+
 func (x *extensionEngine) close() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
 	for _, p := range x.proxies {
 		_ = p.Close()
 	}
@@ -787,6 +954,7 @@ func ExtensionCommand(profile, request []byte) (result []byte) {
 		Selections map[string]string `json:"selections"`
 		Mode       string            `json:"mode"`
 		Delays     map[string]int    `json:"delays"`
+		Names      []string          `json:"names"`
 	}
 	if len(request) > MaxExtensionBytes || json.Unmarshal(request, &q) != nil {
 		return fail("invalid_request")
@@ -816,25 +984,16 @@ func ExtensionCommand(profile, request []byte) (result []byte) {
 		return v
 	}
 	if q.Action == "latency" {
-		data, e := encodeBundle(b)
+		// Results only; the caller stores them with "configure" and hands them to the running engine.
+		raw, e := decodeSource(b.Source)
 		if e != nil {
 			return fail("invalid_profile")
 		}
-		engine, e := newExtension(data, false)
-		if e != nil {
-			return fail("invalid_profile")
-		}
-		defer engine.Close()
-		delays, e := testNodes(engine, q.URL)
+		delays, e := testLatency(b, raw, q.Names, q.URL)
 		if e != nil {
 			return fail("latency_failed")
 		}
-		b.Delays = delays
-		data, e = encodeBundle(b)
-		if e != nil {
-			return fail("profile_too_large")
-		}
-		v, _ := json.Marshal(map[string]any{"bundle": data, "delays": delays})
+		v, _ := json.Marshal(map[string]any{"delays": delays})
 		return v
 	}
 	if q.Action == "check" {
@@ -851,14 +1010,37 @@ func ExtensionCommand(profile, request []byte) (result []byte) {
 			b.Resources[k] = v
 		}
 		for k, v := range q.Selections {
-			b.Selections[k] = v
+			// An empty member unpins a url-test or fallback group.
+			if v == "" {
+				delete(b.Selections, k)
+			} else {
+				b.Selections[k] = v
+			}
 		}
 		if q.Mode != "" {
 			b.Mode = q.Mode
 		}
+		if len(q.Delays) > 0 {
+			if b.Delays == nil {
+				b.Delays = map[string]int{}
+			}
+			for k, v := range q.Delays {
+				if label(k) {
+					b.Delays[k] = v
+				}
+			}
+			if len(b.Delays) > 20000 {
+				return fail("profile_too_large")
+			}
+		}
 		data, e := encodeBundle(b)
 		if e != nil {
 			return fail("profile_too_large")
+		}
+		if len(q.Resources) == 0 && len(q.Selections) == 0 && q.Mode == "" {
+			// Probe results alone cannot make a valid profile invalid: skip the full compile.
+			v, _ := json.Marshal(map[string]any{"bundle": data})
+			return v
 		}
 		engine, e := newExtension(data, false)
 		if e != nil {

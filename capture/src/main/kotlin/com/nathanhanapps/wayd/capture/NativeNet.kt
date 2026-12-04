@@ -13,6 +13,12 @@ class NativeNet {
 
     external fun nativeSetPolicy(handle: Long, policy: String): Boolean
 
+    /**
+     * Switches one select group on the running route. 0 applied, 1 the engine has no route, 2 the group or member was rejected.
+     * Connections already open stay on the member they dialed.
+     */
+    external fun nativeSelectNode(handle: Long, group: String, member: String): Int
+
     /** Policy version 3+: loads the compiled global block lists from [path] ("" clears). Returns the entry count, or -1 if rejected. */
     external fun nativeSetBlockList(handle: Long, path: String): Long
 

@@ -1,6 +1,9 @@
 package com.nathanhanapps.wayd.feature.apps
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -110,7 +113,9 @@ fun LazyListScope.apkDashboard(e: StaticEvidence, labels: LabelContext?, vm: Lab
             }
         }
     }
-    item(key = "apk-lists") { Text(stringResource(R.string.apk_lists_title), style = MaterialTheme.typography.titleSmall) }
+    item(key = "apk-lists") {
+        Text(stringResource(R.string.apk_lists_title), Modifier.padding(start = 12.dp, top = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     ApkFactKind.entries.forEach { kind ->
         val facts = e.facts.filter { it.kind == kind && it.key != "cache" }
         if (facts.isEmpty()) return@forEach
@@ -121,8 +126,12 @@ fun LazyListScope.apkDashboard(e: StaticEvidence, labels: LabelContext?, vm: Lab
 
 @Composable
 private fun KindHeader(kind: ApkFactKind, count: Int, open: Boolean, toggle: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = toggle).padding(vertical = 10.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(kindLabel(kind), count), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(role = Role.Button, onClick = toggle).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(kindLabel(kind), count), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         Icon(if (open) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

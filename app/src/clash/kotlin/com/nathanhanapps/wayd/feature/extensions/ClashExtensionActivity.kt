@@ -18,6 +18,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -110,8 +115,10 @@ import com.nathanhanapps.wayd.capture.RoutingDownloads
 import com.nathanhanapps.wayd.capture.RoutingGeoIp
 import com.nathanhanapps.wayd.capture.RoutingProfile
 import com.nathanhanapps.wayd.capture.RoutingResourceUrls
+import com.nathanhanapps.wayd.capture.RoutingBridge
 import com.nathanhanapps.wayd.capture.RoutingSettings
 import com.nathanhanapps.wayd.core.ui.WaydTheme
+import com.nathanhanapps.wayd.feature.settings.RecentTasks
 import com.nathanhanapps.wayd.feature.analysis.AppIcon
 import com.nathanhanapps.wayd.feature.analysis.AppLabels
 import com.nathanhanapps.wayd.feature.common.GroupDivider
@@ -138,6 +145,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -153,6 +161,11 @@ class ClashExtensionActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent { WaydTheme { ClashExtensionScreen(onBack = ::finish) } }
     }
+
+    override fun onStart() {
+        super.onStart()
+        RecentTasks.apply(this)
+    }
 }
 
 /** One declared resource of the profile being imported, with its own download state. */
@@ -163,6 +176,9 @@ data class ImportResource(val key: String, val kind: String, val source: String,
 /** The profile currently being imported: reviewed, then its resources downloaded, then saved. Apps are chosen separately. */
 data class ImportSession(val name: String, val nodes: Int, val groups: Int, val rules: Int, val overrides: List<String>)
 
+/** A group's member in use and its pinned member (empty: none) on the running engine. */
+data class LiveGroup(val now: String, val fixed: String)
+
 /** One row of the access-control picker; [seen] marks apps WAYD has recorded traffic for. */
 data class AccessApp(val pkg: String, val label: String, val system: Boolean, val seen: Boolean)
 
@@ -170,6 +186,7 @@ data class AccessApp(val pkg: String, val label: String, val system: Boolean, va
 class ClashExtensionViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     val routing: RoutingSettings,
+    private val routes: RoutingBridge,
     val capture: CaptureState,
     val controller: CaptureController,
     val geoIp: RoutingGeoIp,
@@ -229,8 +246,62 @@ class ClashExtensionViewModel @Inject constructor(
     }
 
     private suspend fun show(profile: RoutingProfile) {
-        overview.value = call(routing.profile(profile.id), JSONObject().put("action", "inspect"))
+        val o = call(routing.profile(profile.id), JSONObject().put("action", "inspect"))
+        overview.value = o
         selected.value = profile
+        val stored = o.optJSONObject("delays")
+        delays.value = stored?.keys()?.asSequence()?.associateWith { stored.getInt(it) }.orEmpty()
+        refreshLive()
+    }
+
+    // ---- Nodes: latency, live choice ----
+
+    /** Last probe result per node: delay in ms, or -1 when the probe failed. Stored in the profile. */
+    val delays = MutableStateFlow<Map<String, Int>>(emptyMap())
+    /** Nodes being probed right now. */
+    val testing = MutableStateFlow<Set<String>>(emptySet())
+    /** The running engine's choice per group (now, pinned), or null when the VPN is not routing. */
+    val live = MutableStateFlow<Map<String, LiveGroup>?>(null)
+    // Serializes read-modify-write of the stored profile between node picks and probe results.
+    private val edits = kotlinx.coroutines.sync.Mutex()
+
+    /** Asks the running engine (same process) which member each group uses. No-op when routing is not running. */
+    fun refreshLive() = viewModelScope.launch {
+        live.value = runCatching {
+            val r = call(byteArrayOf(1), JSONObject().put("action", "live-groups"))
+            val groups = r.optJSONObject("groups")
+            if (!r.optBoolean("running") || groups == null) null
+            else groups.keys().asSequence().associateWith { groups.getJSONObject(it).let { g -> LiveGroup(g.optString("now"), g.optString("fixed")) } }
+        }.getOrNull()
+    }
+
+    /**
+     * Probes [names] (leaf nodes) against [url], stores the results in the profile and hands them to the running engine,
+     * so url-test groups re-choose at once. Runs beside other actions; probes go out directly (WAYD is outside its tunnel).
+     */
+    fun test(names: Collection<String>, url: String) {
+        val profile = selected.value ?: return
+        val todo = names.filter { it !in testing.value }.distinct().take(1024)
+        if (todo.isEmpty()) return
+        testing.update { it + todo }
+        viewModelScope.launch {
+            try {
+                val q = JSONObject().put("action", "latency").put("url", url).put("names", org.json.JSONArray(todo))
+                val found = call(routing.profile(profile.id), q).getJSONObject("delays")
+                val result = found.keys().asSequence().associateWith { found.getInt(it) }
+                delays.update { it + result }
+                edits.withLock {
+                    val bundle = call(routing.profile(profile.id), JSONObject().put("action", "configure").put("delays", JSONObject(result))).getString("bundle")
+                    routing.replaceProfile(profile.id, Base64.decode(bundle, Base64.NO_WRAP))
+                }
+                call(byteArrayOf(1), JSONObject().put("action", "live-delays").put("delays", JSONObject(result)))
+                if (selected.value?.id == profile.id) overview.value = call(routing.profile(profile.id), JSONObject().put("action", "inspect"))
+                refreshLive()
+            } catch (e: CancellationException) { throw e
+            } catch (e: RoutingDownloadException) { error.value = e.code
+            } catch (_: Exception) { error.value = "latency_failed"
+            } finally { testing.update { it - todo.toSet() } }
+        }
     }
 
     fun open(profile: RoutingProfile) = action { show(profile) }
@@ -365,16 +436,27 @@ class ClashExtensionViewModel @Inject constructor(
 
     // ---- Profile settings ----
 
-    fun configure(group: String? = null, member: String? = null, mode: String? = null) = action {
+    /** Mode change, select-group switch, or url-test/fallback pin ([member] empty: unpin). Node picks apply live. */
+    fun configure(group: String? = null, member: String? = null, mode: String? = null) = action { edits.withLock {
         val profile = requireNotNull(selected.value)
         val q = JSONObject().put("action", "configure")
         if (group != null) q.put("selections", JSONObject().put(group, member))
         if (mode != null) q.put("mode", mode)
-        val result = call(routing.profile(profile.id), q)
-        routing.archive(profile.name, Base64.decode(result.getString("bundle"), Base64.NO_WRAP), profile.id)
+        val bytes = Base64.decode(call(routing.profile(profile.id), q).getString("bundle"), Base64.NO_WRAP)
+        if (group != null && mode == null) {
+            val chosen = requireNotNull(member)
+            val previous = routing.profile(profile.id)
+            routing.replaceProfile(profile.id, bytes)
+            if (!withContext(Dispatchers.IO) { routes.applySelection(group, chosen, bytes) }) {
+                routing.replaceProfile(profile.id, previous)
+                throw RoutingDownloadException("invalid_proxy_group")
+            }
+        } else {
+            routing.archive(profile.name, bytes, profile.id)
+        }
         profiles.value = routing.profiles()
         show(profile)
-    }
+    } }
 
     fun remove(profile: RoutingProfile) = action {
         routing.removeProfile(profile.id); profiles.value = routing.profiles(); selected.value = null; overview.value = null
@@ -433,6 +515,7 @@ private fun errorLabel(code: String): String = when {
     code == "no_consent" -> stringResource(R.string.cx_err_no_consent)
     code == "app_changed" -> stringResource(R.string.cx_err_app_changed)
     code == "profile_too_large" -> stringResource(R.string.cx_err_profile_large)
+    code == "latency_failed" -> stringResource(R.string.cx_err_latency)
     // Anything else: show the code, so a report names the cause.
     else -> stringResource(R.string.cx_err_generic) + " (" + code.take(60) + ")"
 }
@@ -612,45 +695,112 @@ private fun Hint(text: String) {
 
 // ---------------- Proxies ----------------
 
+private const val DEFAULT_TEST_URL = "https://www.gstatic.com/generate_204"
+private val GROUP_TYPES = setOf("select", "url-test", "fallback", "load-balance", "relay")
+
+/** Clash-style display name of a profile type (`url-test` → URLTest, `ss` → Shadowsocks). */
+private fun typeLabel(type: String): String = when (type.lowercase()) {
+    "select" -> "Selector"; "url-test" -> "URLTest"; "fallback" -> "Fallback"; "load-balance" -> "LoadBalance"; "relay" -> "Relay"
+    "ss" -> "Shadowsocks"; "ssr" -> "ShadowsocksR"; "vmess" -> "Vmess"; "vless" -> "Vless"; "trojan" -> "Trojan"
+    "hysteria" -> "Hysteria"; "hysteria2" -> "Hysteria2"; "tuic" -> "Tuic"; "wireguard" -> "WireGuard"; "anytls" -> "AnyTLS"
+    "socks5" -> "Socks5"; "http" -> "Http"; "snell" -> "Snell"; "ssh" -> "Ssh"; "mieru" -> "Mieru"; "direct" -> "Direct"
+    else -> type.replaceFirstChar { it.uppercase() }
+}
+
+/** Clash Verge's delay colours: green under 250 ms, primary under 400 ms, orange above, error when the probe failed. */
+@Composable
+private fun delayColor(d: Int): androidx.compose.ui.graphics.Color = when {
+    d < 0 -> MaterialTheme.colorScheme.error
+    d < 250 -> androidx.compose.ui.graphics.Color(0xFF2E9D58)
+    d < 400 -> MaterialTheme.colorScheme.primary
+    else -> androidx.compose.ui.graphics.Color(0xFFE08600)
+}
+
 @Composable
 private fun ProxiesPage(vm: ClashExtensionViewModel, stopped: Boolean, busy: Boolean) {
     val overview by vm.overview.collectAsStateWithLifecycle()
+    val delays by vm.delays.collectAsStateWithLifecycle()
+    val testing by vm.testing.collectAsStateWithLifecycle()
+    val live by vm.live.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(stopped) { vm.refreshLive() }
     val groups = overview?.optJSONArray("groups")
-    val types = remember(overview) {
+    val nodes = remember(overview) {
         val p = overview?.optJSONArray("proxies")
-        (0 until (p?.length() ?: 0)).associate { p!!.getJSONObject(it).let { o -> o.optString("name") to o.optString("type") } }
+        (0 until (p?.length() ?: 0)).associate { p!!.getJSONObject(it).let { o -> o.optString("name") to (o.optString("type") to o.optBoolean("udp")) } }
     }
+    val byName = remember(overview) { (0 until (groups?.length() ?: 0)).associate { groups!!.getJSONObject(it).let { g -> g.optString("name") to g } } }
     var open by rememberSaveable { mutableStateOf(setOf(0)) }
     if (groups == null || groups.length() == 0) { Empty(stringResource(R.string.cx_empty_profiles)); return }
+    // While routing runs, the engine's own choice wins over the estimate from stored probes.
+    fun now(group: String): String = live?.get(group)?.now ?: byName[group]?.let { it.optString("now").ifEmpty { it.optString("selected") } }.orEmpty()
+    fun fixed(group: String): String = live?.get(group)?.fixed ?: byName[group]?.optString("fixed").orEmpty()
+    fun leaf(name: String): String { var n = name; repeat(32) { if (n in byName) n = now(n) else return n }; return n }
+    fun leaves(group: String): List<String> {
+        val out = LinkedHashSet<String>(); val seen = HashSet<String>()
+        fun walk(g: String) {
+            if (!seen.add(g)) return
+            val m = byName[g]?.optJSONArray("members") ?: return
+            for (i in 0 until m.length()) m.getString(i).let { if (it in byName) walk(it) else if (it in nodes) out += it }
+        }
+        walk(group); return out.toList()
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(groups.length()) { index ->
+        items(groups.length(), key = { groups.getJSONObject(it).optString("name") }) { index ->
             val group = groups.getJSONObject(index)
+            val name = group.optString("name")
+            val type = group.optString("type")
             val members = group.optJSONArray("members")
             val names = (0 until (members?.length() ?: 0)).map { members!!.getString(it) }
-            val selectable = group.optString("type") == "select" && stopped && !busy
+            val current = now(name)
+            val pinned = fixed(name)
+            val url = group.optString("url").ifEmpty { DEFAULT_TEST_URL }
+            val pins = type == "url-test" || type == "fallback"
             val expanded = index in open
+            val groupLeaves = remember(overview, name) { leaves(name) }
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
                 Row(
-                    Modifier.fillMaxWidth().clickable { open = if (expanded) open - index else open + index }.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Modifier.fillMaxWidth().clickable { open = if (expanded) open - index else open + index }.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(Modifier.weight(1f)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(group.optString("name"), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            TypeTag(group.optString("type"))
+                            TypeTag(typeLabel(type))
+                            if (current.isNotEmpty()) Text(current, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Text(group.optString("selected"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Text(names.size.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        if (groupLeaves.any { it in testing }) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else IconButton(onClick = { vm.test(groupLeaves, url) }, enabled = groupLeaves.isNotEmpty()) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = stringResource(R.string.cx_test_latency))
+                        }
+                    }
+                    Box(Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
+                        Text(names.size.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    }
+                    Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 8.dp))
                 }
                 if (expanded) Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     names.chunked(2).forEach { pair ->
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            pair.forEach { name ->
-                                NodeTile(name, types[name] ?: stringResource(R.string.cx_group), name == group.optString("selected"), selectable, Modifier.weight(1f)) {
-                                    vm.configure(group.getString("name"), name)
-                                }
+                            pair.forEach { member ->
+                                val isGroup = member in byName
+                                val target = leaf(member)
+                                val probe = if (isGroup) leaves(member) else listOf(member)
+                                val clickable = !busy && when (type) { "select" -> member != current; "url-test", "fallback" -> true; else -> false }
+                                NodeTile(
+                                    name = member,
+                                    type = if (isGroup) typeLabel(byName[member]!!.optString("type")) else nodes[member]?.first?.let(::typeLabel) ?: typeLabel(member.lowercase()),
+                                    udp = !isGroup && nodes[member]?.second == true,
+                                    via = if (isGroup) now(member) else null,
+                                    delay = if (target in nodes) delays[target] else null,
+                                    testing = probe.any { it in testing },
+                                    selected = member == current,
+                                    pinned = pins && member == pinned,
+                                    enabled = clickable,
+                                    modifier = Modifier.weight(1f),
+                                    onTest = { if (probe.isNotEmpty()) vm.test(probe, url) },
+                                ) { vm.configure(name, if (pins && member == pinned) "" else member) }
                             }
                             if (pair.size == 1) Spacer(Modifier.weight(1f))
                         }
@@ -658,23 +808,50 @@ private fun ProxiesPage(vm: ClashExtensionViewModel, stopped: Boolean, busy: Boo
                 }
             }
         }
-        if (!stopped) item { Hint(stringResource(R.string.cx_stop_to_edit)) }
+        item { Hint(stringResource(if (stopped) R.string.cx_pin_hint else R.string.cx_node_live)) }
     }
 }
 
 @Composable
-private fun NodeTile(name: String, type: String, selected: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun NodeTile(
+    name: String, type: String, udp: Boolean, via: String?, delay: Int?, testing: Boolean, selected: Boolean, pinned: Boolean,
+    enabled: Boolean, modifier: Modifier, onTest: () -> Unit, onClick: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
-    Column(
-        modifier.clip(RoundedCornerShape(12.dp))
+    Row(
+        modifier.height(IntrinsicSize.Min).clip(RoundedCornerShape(12.dp))
             .background(if (selected) scheme.primaryContainer else scheme.surfaceContainerHighest)
-            .border(if (selected) 1.5.dp else 0.dp, if (selected) scheme.primary else scheme.surfaceContainerHighest, RoundedCornerShape(12.dp))
-            .clickable(enabled = enabled && !selected, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .clickable(enabled = enabled, onClick = onClick),
     ) {
-        Text(name, style = MaterialTheme.typography.bodyMedium, color = if (selected) scheme.onPrimaryContainer else scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(type, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1)
+        Box(Modifier.width(3.dp).fillMaxHeight().background(if (selected) scheme.primary else androidx.compose.ui.graphics.Color.Transparent))
+        Column(Modifier.weight(1f).padding(start = 9.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = if (selected) scheme.onPrimaryContainer else scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (pinned) Icon(Icons.Filled.Place, contentDescription = stringResource(R.string.cx_pinned), tint = scheme.primary, modifier = Modifier.padding(start = 2.dp).size(14.dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (via != null && via.isNotEmpty()) Text(via, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                NodeTag(type)
+                if (udp) NodeTag("UDP")
+            }
+        }
+        Box(Modifier.fillMaxHeight().widthIn(min = 44.dp).clickable(onClick = onTest).padding(end = 10.dp, start = 4.dp), contentAlignment = Alignment.CenterEnd) {
+            when {
+                testing -> CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                delay == null -> Text("—", style = MaterialTheme.typography.labelMedium, color = scheme.outline)
+                delay < 0 -> Text(stringResource(R.string.cx_timeout), style = MaterialTheme.typography.labelMedium, color = delayColor(delay))
+                else -> Text(delay.toString(), style = MaterialTheme.typography.titleSmall, color = delayColor(delay))
+            }
+        }
     }
+}
+
+@Composable
+private fun NodeTag(text: String) {
+    Text(
+        text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+        modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
+    )
 }
 
 @Composable

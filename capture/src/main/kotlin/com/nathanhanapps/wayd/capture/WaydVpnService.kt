@@ -57,7 +57,7 @@ class WaydVpnService : VpnService() {
         override fun onReceive(context: Context, intent: Intent) {
             // Stop rather than transferring an active routing grant to a changed
             // installation/UID. Fresh startup revalidates every selected signer.
-            if (routing.affected(intent.data?.schemeSpecificPart)) stopCapture()
+            if (routing.affected(intent.data?.schemeSpecificPart)) onControl { stopCapture(null) }
             policyScope.launch { runCatching { blocking.refresh() } }
         }
     }
@@ -73,6 +73,19 @@ class WaydVpnService : VpnService() {
         androidx.core.content.ContextCompat.registerReceiver(this, packageChanges, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
+    /**
+     * Start and stop run here, one at a time and in arrival order, never on the main thread: starting compiles the Clash
+     * profile and writes the database, stopping joins the polling thread. On the main thread either one can exceed the
+     * ANR limit, most easily while AI analysis keeps the CPU or database busy. The fields below belong to this thread
+     * (the polling thread reads only [running]).
+     */
+    private val control = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "wayd-vpn-control") }
+
+    /** Queues [block] on the control thread; ignored once the service is being destroyed. */
+    private fun onControl(block: () -> Unit) {
+        runCatching { control.execute(block) }
+    }
+
     private var pfd: ParcelFileDescriptor? = null
     private var native: NativeNet? = null
     private var handle = 0L
@@ -82,27 +95,41 @@ class WaydVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> stopCapture()
-            else -> startCapture(intent)
+            ACTION_STOP -> onControl { stopCapture(startId) }
+            else -> {
+                // The foreground promise of startForegroundService must be kept on this thread, within seconds.
+                if (!running) state.reset(CapturePhase.STARTING)
+                promote(0, 0)
+                onControl { startCapture(intent, startId) }
+            }
         }
         return START_NOT_STICKY
     }
 
     override fun onRevoke() {
-        stopCapture() // the user turned the VPN off in system settings
+        onControl { stopCapture(null) } // the user turned the VPN off in system settings
     }
 
     override fun onDestroy() {
-        stopCapture()
+        onControl { stopCapture(null) }
+        control.shutdown()
         unregisterReceiver(packageChanges)
         policyScope.cancel()
         super.onDestroy()
     }
 
-    private fun startCapture(intent: Intent?) {
+    /**
+     * Stops the service for the command [startId] only if no newer command arrived since (null: unconditionally), so a
+     * stop that is still queued behind a fresh start does not end that start.
+     */
+    private fun finish(startId: Int?) {
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        if (startId == null) stopSelf() else stopSelfResult(startId)
+    }
+
+    private fun startCapture(intent: Intent?, startId: Int) {
         if (running) return
         state.reset(CapturePhase.STARTING)
-        promote(0, 0)
 
         val tun = Builder()
             .setSession("WAYD")
@@ -121,7 +148,7 @@ class WaydVpnService : VpnService() {
             .apply { applyDebugExclusions(this, intent) }
             .establish()
         if (tun == null) {
-            fail()
+            fail(startId)
             return
         }
         val net = NativeNet()
@@ -131,7 +158,7 @@ class WaydVpnService : VpnService() {
         } }.getOrDefault(0L)
         if (h == 0L) {
             tun.close()
-            fail()
+            fail(startId)
             return
         }
         pfd = tun
@@ -141,7 +168,7 @@ class WaydVpnService : VpnService() {
         running = true
         state.reset(CapturePhase.RUNNING)
 
-        worker = Thread({ pollLoop(net, h) }, "wayd-capture").also { it.start() }
+        worker = Thread({ pollLoop(net, h, startId) }, "wayd-capture").also { it.start() }
     }
 
     /** True if the network the phone's traffic currently uses (Wi-Fi preferred, else any non-VPN) has an IPv6 default route. */
@@ -201,7 +228,7 @@ class WaydVpnService : VpnService() {
         }
     }
 
-    private fun pollLoop(net: NativeNet, h: Long) {
+    private fun pollLoop(net: NativeNet, h: Long, startId: Int) {
         val sink = BatchSink()
         // Research flavor only: switch TLS interception on if the user consented and chose apps.
         val provider = interceptHook.provider
@@ -269,13 +296,16 @@ class WaydVpnService : VpnService() {
                 if (running) {
                     running = false
                     state.set(CapturePhase.ERROR)
-                    stopSelf()
+                    finish(startId)
                 }
             }
         }
     }
 
-    private fun stopCapture() {
+    private fun stopCapture(startId: Int?) {
+        // Revoke, package change and destroy stop only what runs: after an ordinary stop, the destroy that follows must
+        // not set the shared state to IDLE while a new service instance is already starting.
+        if (startId == null && !running && pfd == null) return
         val wasRunning = running
         running = false
         worker?.join(2_000)
@@ -290,14 +320,12 @@ class WaydVpnService : VpnService() {
             sessionId = 0L
         }
         state.set(CapturePhase.IDLE)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        finish(startId)
     }
 
-    private fun fail() {
+    private fun fail(startId: Int) {
         state.set(CapturePhase.ERROR)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        finish(startId)
     }
 
     @Volatile private var shown: Triple<Int, Int, Boolean>? = null

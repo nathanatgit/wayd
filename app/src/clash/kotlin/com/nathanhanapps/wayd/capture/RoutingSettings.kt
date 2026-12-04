@@ -121,6 +121,27 @@ class RoutingSettings @Inject constructor(
         profileId
     } }
 
+    /**
+     * Replaces the bytes of a profile that already exists. Used for a select-group change, which is applied to the running
+     * engine by [RoutingBridge.applySelection] and does not require the VPN to be stopped.
+     */
+    suspend fun replaceProfile(id: String, bytes: ByteArray) = withContext(Dispatchers.IO) { mutex.withLock {
+        require(bytes.isNotEmpty() && bytes.size <= 48 * 1024 * 1024)
+        val value = requireNotNull(index())
+        val entries = value.optJSONArray("profiles") ?: JSONArray()
+        var found = false
+        for (i in 0 until entries.length()) {
+            val entry = entries.getJSONObject(i)
+            if (entry.getString("id") == id) {
+                found = true
+                entry.put("updated", System.currentTimeMillis())
+            }
+        }
+        require(found)
+        writeBlob(profileFile(id), bytes)
+        commit(value)
+    } }
+
     suspend fun select(id: String) = withContext(Dispatchers.IO) { mutex.withLock {
         requireStopped()
         val value = requireNotNull(index())
@@ -201,7 +222,9 @@ class RoutingSettings @Inject constructor(
         geoIp.load()
         val value = index() ?: return@withLock RoutingSnapshot()
         publish(value)
-        if (!value.optBoolean("enabled")) RoutingSnapshot() else snapshot(value)
+        // The engine the VPN builds from this snapshot fails closed on an invalid profile, so a separate validation compile
+        // here would only double the start time (D-049 still holds: no Direct fallback).
+        if (!value.optBoolean("enabled")) RoutingSnapshot() else snapshot(value, validated = false)
     } }
 
     /**
@@ -213,13 +236,14 @@ class RoutingSettings @Inject constructor(
         return s.enabled && s.mode == RoutingMode.WHITELIST && pkg in s.apps
     }
 
-    private suspend fun snapshot(value: JSONObject): RoutingSnapshot {
+    /** [validated] compiles the profile once to name why it is invalid (enabling, on screen); VPN start skips it. */
+    private suspend fun snapshot(value: JSONObject, validated: Boolean = true): RoutingSnapshot {
         geoIp.load()
         require(value.getInt("user") == userId)
         val selected = value.optString("selectedProfile")
         if (selected.isEmpty() || !entryIds(value).contains(selected)) throw RoutingDownloadException("no_profile")
         val profile = readBlob(profileFile(selected))
-        if (!validate(profile)) {
+        if (validated && !validate(profile)) {
             // Name the reason (a stable code, never profile text) so the screen can show it.
             val code = runCatching {
                 JSONObject(String(NativeNet().nativeRoutingCommand(profile, """{"action":"check"}""".toByteArray()), Charsets.UTF_8)).optString("error")

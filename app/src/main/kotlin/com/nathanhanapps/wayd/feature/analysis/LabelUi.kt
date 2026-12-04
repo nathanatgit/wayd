@@ -30,6 +30,8 @@ import com.nathanhanapps.wayd.core.model.RelationStrength
 import com.nathanhanapps.wayd.core.model.RoleSource
 import com.nathanhanapps.wayd.core.model.Attention
 import com.nathanhanapps.wayd.core.model.SuggestionKind
+import android.content.Intent
+import com.nathanhanapps.wayd.analysis.ActivityNames
 import com.nathanhanapps.wayd.analysis.HostAssessment
 import com.nathanhanapps.wayd.analysis.Relation
 import com.nathanhanapps.wayd.feature.ai.AiAssistCard
@@ -205,7 +207,7 @@ fun ItemLabelDetails(context: LabelContext?, ref: String, vm: LabelViewModel) {
             val matches = remember(context, ref) { flow?.let { LabelRules.exactEndpoints(it, context.facts) }.orEmpty() }
             if (matches.isNotEmpty()) Text(stringResource(R.string.labels_apk_match, matches.size), style = MaterialTheme.typography.bodySmall)
         }
-        context.assessment(ref)?.let { a -> Relations(a) }
+        context.assessment(ref)?.let { a -> Relations(context.pkg, a) }
         if (fact != null) Text(stringResource(R.string.labels_snapshot, fact.versionCode), style = MaterialTheme.typography.bodySmall)
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Text(stringResource(R.string.labels_link_limit), style = MaterialTheme.typography.labelSmall)
@@ -227,13 +229,12 @@ fun relationText(r: Relation): String = stringResource(
     permissionText(r.meaning ?: PermissionMeaning.UNKNOWN),
 )
 
-/** External tools the suggestions point to. Opened only if installed; WAYD changes nothing in them. */
+/** External tools the suggestions point to. Opened only if installed. */
 private val APPOPS_PACKAGES = listOf("rikka.appops", "rikka.appops.pro")
-private val THANOX_PACKAGES = listOf("github.tornaco.android.thanos", "github.tornaco.android.thanos.pro")
 
 private fun launcher(context: android.content.Context, packages: List<String>): (() -> Unit)? {
     val intent = packages.firstNotNullOfOrNull { context.packageManager.getLaunchIntentForPackage(it) } ?: return null
-    return { runCatching { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+    return { runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
 }
 
 /**
@@ -241,8 +242,10 @@ private fun launcher(context: android.content.Context, packages: List<String>): 
  * AppOps, or a component to redirect (移花接木) or disable in Thanox. Suggestions are pointers; nothing is applied.
  */
 @Composable
-private fun Relations(a: HostAssessment) {
+private fun Relations(pkg: String, a: HostAssessment) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val redirects = a.suggestions.filter { it.kind == SuggestionKind.THANOX_REDIRECT }
+    var askOverlay by remember { mutableStateOf<Pair<String, String?>?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (a.permissions.isNotEmpty() || a.components.isNotEmpty() || a.sdks.isNotEmpty()) {
             Text(stringResource(R.string.labels_rel_title), style = MaterialTheme.typography.labelLarge)
@@ -264,9 +267,53 @@ private fun Relations(a: HostAssessment) {
                 }, style = MaterialTheme.typography.bodySmall)
             }
             val appOps = if (a.suggestions.any { it.kind == SuggestionKind.APPOPS_RESTRICT }) remember { launcher(context, APPOPS_PACKAGES) } else null
-            val thanox = if (a.suggestions.any { it.kind == SuggestionKind.THANOX_REDIRECT || it.kind == SuggestionKind.THANOX_DISABLE }) remember { launcher(context, THANOX_PACKAGES) } else null
+            val thanoxDisable = a.suggestions.any { it.kind == SuggestionKind.THANOX_DISABLE }
             if (appOps != null) TextButton(onClick = appOps) { Text(stringResource(R.string.labels_open_appops)) }
-            if (thanox != null) TextButton(onClick = thanox) { Text(stringResource(R.string.labels_open_thanox)) }
+            redirects.forEach { s ->
+                val from = ActivityNames.full(pkg, s.component) ?: return@forEach
+                val to = ThanoxGuide.launcherActivity(context, pkg)?.takeUnless { it == from }
+                val copied = stringResource(R.string.labels_thanox_copied)
+                Text(stringResource(R.string.labels_thanox_fields, from, to ?: stringResource(R.string.labels_thanox_no_launcher)), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { ThanoxGuide.copy(context, from, copied) }) { Text(stringResource(R.string.labels_thanox_copy_from)) }
+                if (to != null) TextButton(onClick = { ThanoxGuide.copy(context, to, copied) }) { Text(stringResource(R.string.labels_thanox_copy_to)) }
+                if (ThanoxGuide.installed(context)) TextButton(onClick = {
+                    if (ThanoxGuide.canOverlay(context)) openThanox(context, from, to) else askOverlay = from to to
+                }) { Text(stringResource(R.string.labels_thanox_open_guide)) }
+            }
+            if (thanoxDisable && redirects.isEmpty() && ThanoxGuide.installed(context)) {
+                TextButton(onClick = {
+                    val launch = context.packageManager.getLaunchIntentForPackage("github.tornaco.android.thanos.pro")
+                        ?: context.packageManager.getLaunchIntentForPackage("github.tornaco.android.thanos")
+                    launch?.let { runCatching { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+                }) { Text(stringResource(R.string.labels_open_thanox)) }
+            }
+        }
+        askOverlay?.let { (from, to) ->
+            AlertDialog(
+                onDismissRequest = { askOverlay = null },
+                title = { Text(stringResource(R.string.labels_thanox_guide_title)) },
+                text = { Text(stringResource(R.string.labels_thanox_overlay_needed)) },
+                confirmButton = {
+                    TextButton(onClick = { askOverlay = null; ThanoxGuide.requestOverlay(context) }) { Text(stringResource(R.string.labels_thanox_allow_overlay)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { askOverlay = null; openThanox(context, from, to) }) { Text(stringResource(R.string.labels_thanox_open_anyway)) }
+                },
+            )
         }
     }
+}
+
+private fun openThanox(context: android.content.Context, from: String, to: String?) {
+    ThanoxGuide.open(
+        context,
+        context.getString(R.string.labels_thanox_guide_title),
+        context.getString(R.string.labels_thanox_guide_from),
+        from,
+        context.getString(R.string.labels_thanox_guide_to),
+        to,
+        context.getString(R.string.labels_thanox_copy),
+        context.getString(R.string.labels_thanox_close),
+        context.getString(R.string.labels_thanox_copied),
+    )
 }

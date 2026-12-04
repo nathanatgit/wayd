@@ -12,7 +12,8 @@ type Capabilities = unsafe extern "C" fn(u64) -> i32;
 type Destroy = unsafe extern "C" fn(u64);
 type Reserve = unsafe extern "C" fn(u64) -> u64;
 type Dial = unsafe extern "C" fn(u64, *const u8, i32, *mut i32, *mut i32) -> u64;
-struct Api { create: Create, capabilities: Capabilities, destroy: Destroy, close: Destroy, reserve: Reserve, dial: Dial }
+type Select = unsafe extern "C" fn(u64, *const u8, i32, *const u8, i32) -> i32;
+struct Api { create: Create, capabilities: Capabilities, destroy: Destroy, close: Destroy, reserve: Reserve, dial: Dial, select: Select }
 
 fn api() -> Option<&'static Api> {
     static API: OnceLock<Option<Api>> = OnceLock::new();
@@ -28,8 +29,9 @@ fn api() -> Option<&'static Api> {
         let close = libc::dlsym(library, c"WaydRouteClose".as_ptr());
         let dial = libc::dlsym(library, c"WaydRouteDial".as_ptr());
         let reserve = libc::dlsym(library, c"WaydRouteReserve".as_ptr());
-        if [create, capabilities, destroy, close, dial, reserve].iter().any(|p| p.is_null()) { return None; }
-        Some(Api { create: std::mem::transmute::<*mut c_void, Create>(create), capabilities: std::mem::transmute::<*mut c_void, Capabilities>(capabilities), destroy: std::mem::transmute::<*mut c_void, Destroy>(destroy), close: std::mem::transmute::<*mut c_void, Destroy>(close), reserve: std::mem::transmute::<*mut c_void, Reserve>(reserve), dial: std::mem::transmute::<*mut c_void, Dial>(dial) })
+        let select = libc::dlsym(library, c"WaydRouteSelect".as_ptr());
+        if [create, capabilities, destroy, close, dial, reserve, select].iter().any(|p| p.is_null()) { return None; }
+        Some(Api { create: std::mem::transmute::<*mut c_void, Create>(create), capabilities: std::mem::transmute::<*mut c_void, Capabilities>(capabilities), destroy: std::mem::transmute::<*mut c_void, Destroy>(destroy), close: std::mem::transmute::<*mut c_void, Destroy>(close), reserve: std::mem::transmute::<*mut c_void, Reserve>(reserve), dial: std::mem::transmute::<*mut c_void, Dial>(dial), select: std::mem::transmute::<*mut c_void, Select>(select) })
     }).as_ref()
 }
 
@@ -46,6 +48,12 @@ impl Routing {
     }
     pub fn selected(&self, owner: &str) -> bool { self.selection.selected(owner) }
     pub fn needs_host(&self) -> bool { self.host }
+    /// 0 when the running group accepted [member]; 2 when the group or member is not selectable. An empty member unpins a
+    /// url-test or fallback group.
+    pub fn select(&self, group: &str, member: &str) -> i32 {
+        if group.is_empty() || group.len() > 128 || member.len() > 128 { return 2; }
+        unsafe { (self.api.select)(self.id, group.as_ptr(), group.len() as i32, member.as_ptr(), member.len() as i32) }
+    }
     pub async fn dial(self: &Arc<Self>, dst: SocketAddr, owner: String, host: String, udp: bool) -> Result<(OwnedFd, Lease, u8), u8> {
         let id = unsafe { (self.api.reserve)(self.id) };
         if id == 0 { return Err(4); }

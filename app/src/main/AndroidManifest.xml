@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Any permission addition must update docs/10-SECURITY-THREAT-MODEL.md. -->
+    <!-- Any permission addition must update docs/SECURITY.md. -->
     <!-- D-062: push-to-talk voice questions in the Insights chat only. Requested at the first mic tap; audio stays in memory, never saved or recorded in the background. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- D-079: the 移花接木 fill guide draws over Thanox only after the user allows display over other apps. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <queries>
         <intent>

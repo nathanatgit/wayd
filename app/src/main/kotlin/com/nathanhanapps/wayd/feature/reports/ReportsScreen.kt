@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -76,13 +77,17 @@ fun ReportsScreen(
                 FilterChip(window == day, { vm.select(day) }, { Text(label) })
             }
         }
+        // AI chat stays pinned under the window chips while the report scrolls beneath it, so the user can read and ask at the same
+        // time. It never takes more than half the screen; its messages scroll inside it.
+        val half = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / 2).dp
+        com.nathanhanapps.wayd.feature.ai.InsightsChatCard(
+            window, modifier = Modifier.padding(horizontal = 16.dp).heightIn(max = half), compact = true,
+        )
         when (val s = state) {
-            Loadable.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+            Loadable.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
             is Loadable.Ready -> {
                 val r = s.value
-                LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    // AI chat leads the tab, below the title and window, in the same AI card as app analysis.
-                    item(key = "chat") { com.nathanhanapps.wayd.feature.ai.InsightsChatCard(window) }
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     if (r.appTraffic.isEmpty() && r.alerts.isEmpty() && r.others.isEmpty()) item {
                         Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                             Text(stringResource(R.string.apps_empty_window), style = MaterialTheme.typography.bodyLarge)

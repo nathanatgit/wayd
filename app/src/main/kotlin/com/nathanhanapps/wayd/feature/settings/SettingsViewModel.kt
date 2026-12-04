@@ -1,5 +1,6 @@
 package com.nathanhanapps.wayd.feature.settings
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nathanhanapps.wayd.ai.AiProvider
@@ -10,6 +11,7 @@ import com.nathanhanapps.wayd.core.db.DbHealth
 import com.nathanhanapps.wayd.feature.analysis.PermissionHistoryService
 import com.nathanhanapps.wayd.privilege.ShizukuState
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +27,7 @@ sealed interface DbStatus {
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val health: DbHealth,
     private val rootProbe: RootProbe,
     private val models: ModelManager,
@@ -35,6 +38,13 @@ class SettingsViewModel @Inject constructor(
     val ai: StateFlow<ExternalAiUi> = external.state
     val resettingWarnings = MutableStateFlow(false)
     val warningsReset = MutableStateFlow(false)
+    private val _hideRecents = MutableStateFlow(RecentTasks.enabled(context))
+    val hideRecents: StateFlow<Boolean> = _hideRecents.asStateFlow()
+
+    fun setHideFromRecents(on: Boolean) {
+        RecentTasks.set(context, on)
+        _hideRecents.value = on
+    }
 
     fun reenableAllWarnings() {
         if (resettingWarnings.value) return
